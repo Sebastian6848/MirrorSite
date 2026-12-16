@@ -1,0 +1,12 @@
+{
+  "site_name": "MirrorSite",
+  "public_url": "http://10.113.108.211:8082",
+  "listen_port": 8082,
+  "root": "/data/mirror-site",
+  "nginx_binary": "/data/nginx/sbin/nginx",
+  "upstream_host": "127.0.0.1",
+  "pypi_port": 18080,
+  "pypi_prefix": "/pypi",
+  "npm_port": 14873,
+  "npm_prefix": "/npm"
+}

@@ -1,0 +1,16 @@
+[Unit]
+Description=MirrorSite Nginx gateway
+After=mirror-site-pypi.service mirror-site-npm.service
+Requires=mirror-site-pypi.service mirror-site-npm.service
+
+[Service]
+Type=simple
+WorkingDirectory=${root}/nginx
+ExecStartPre="${nginx_binary}" -p "${root}/nginx/" -c "${root}/config/nginx.conf" -e "${root}/nginx/logs/error.log" -t
+ExecStart="${nginx_binary}" -p "${root}/nginx/" -c "${root}/config/nginx.conf" -e "${root}/nginx/logs/error.log" -g "daemon off;"
+KillSignal=SIGQUIT
+KillMode=mixed
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

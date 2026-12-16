@@ -1,0 +1,77 @@
+worker_processes 2;
+pid "${root}/nginx/nginx.pid";
+error_log "${root}/nginx/logs/error.log";
+
+events {
+    worker_connections 1024;
+}
+
+http {
+    access_log "${root}/nginx/logs/access.log";
+
+    client_body_temp_path "${root}/nginx/temp/client_body";
+    proxy_temp_path "${root}/nginx/temp/proxy";
+    fastcgi_temp_path "${root}/nginx/temp/fastcgi";
+    uwsgi_temp_path "${root}/nginx/temp/uwsgi";
+    scgi_temp_path "${root}/nginx/temp/scgi";
+
+    types {
+        text/html html;
+        text/css css;
+        application/javascript js;
+        application/json json;
+    }
+    default_type application/octet-stream;
+
+    map $$http_host $$mirror_host {
+        default $$http_host;
+        "" "${public_authority}";
+    }
+
+    # Verdaccio serves its API at /. Remove the public prefix from the raw
+    # request URI so that scoped names retain encoded slashes and query data.
+    map $$request_uri $$npm_upstream_uri {
+        ~^${npm_prefix}(?<npm_raw_uri>/.*)$$ $$npm_raw_uri;
+        default "";
+    }
+
+    server {
+        listen ${listen};
+        root "${root}/web";
+        index index.html;
+        absolute_redirect off;
+
+        if ($$request_method !~ ^(GET|HEAD)$$) {
+            return 405;
+        }
+
+        proxy_set_header Host $$mirror_host;
+        proxy_set_header X-Forwarded-Host $$mirror_host;
+        proxy_set_header X-Forwarded-Proto $$scheme;
+        proxy_set_header Authorization "";
+        proxy_buffering on;
+
+        location = ${pypi_prefix} {
+            return 301 ${pypi_prefix}/;
+        }
+
+        location ${pypi_prefix}/ {
+            proxy_pass http://${upstream_host}:${pypi_port};
+        }
+
+        location = ${npm_prefix} {
+            return 301 ${npm_prefix}/;
+        }
+
+        location ${npm_prefix}/ {
+            if ($$npm_upstream_uri = "") {
+                return 404;
+            }
+            proxy_pass http://${upstream_host}:${npm_port}$$npm_upstream_uri;
+        }
+
+        location / {
+            try_files $$uri $$uri/ =404;
+        }
+    }
+}

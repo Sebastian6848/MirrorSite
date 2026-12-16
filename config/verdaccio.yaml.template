@@ -1,0 +1,34 @@
+storage: "${root}/npm/storage"
+listen: ${upstream_host}:${npm_port}
+url_prefix: ${npm_prefix}/
+uplinks: {}
+
+web:
+  enable: false
+
+auth:
+  htpasswd:
+    file: "${root}/npm/htpasswd"
+    max_users: -1
+
+# An empty unpublish ACL falls back to publish. The colon in the deny
+# identifier prevents it from being an htpasswd account name.
+packages:
+  '@*/*':
+    access: $$all
+    publish: mirror-import
+    unpublish: ':mirror-site-deny-unpublish'
+  '**':
+    access: $$all
+    publish: mirror-import
+    unpublish: ':mirror-site-deny-unpublish'
+
+publish:
+  allow_offline: true
+
+security:
+  api:
+    legacy: false
+    jwt:
+      sign:
+        expiresIn: 1h

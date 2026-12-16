@@ -1,0 +1,11 @@
+[Unit]
+Description=MirrorSite PyPI repository
+
+[Service]
+Type=simple
+WorkingDirectory=${root}
+ExecStart="${root}/python/venv/bin/pypi-server" run -i ${upstream_host} -p ${pypi_port} --disable-fallback --server-base-url ${pypi_prefix} "${root}/python/packages"
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
