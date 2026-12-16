@@ -1,0 +1,26 @@
+# Local Spec & Agent docs (kept local, never uploaded to GitHub)
+/Spec/
+/specs/
+/AGENT.md
+/Agent.md
+/agent.md
+
+# Large offline deliverables, vendor binaries & build caches
+/dist/
+/vendor/
+*.tar.gz
+*.tar.xz
+
+# Python & Node artifacts
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+node_modules/
+.pytest_cache/
+
+# Local test & temp files
+.local-test/
+.build-tools/
+*.log
+.DS_Store
