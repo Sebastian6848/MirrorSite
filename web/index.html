@@ -2,13 +2,205 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="X-UA-Compatible" content="IE=edge">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>MirrorSite</title>
+  <title>MirrorSite — 内网离线软件镜像站</title>
+  <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <main>
-    <h1>MirrorSite</h1>
-    <p>离线 PyPI 和 npm 镜像站的门户占位页。</p>
-  </main>
+  <div class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <h1 id="site-title">MirrorSite</h1>
+        <p class="subtitle">企业隔离内网离线 PyPI / npm 软件镜像站（纯离线只读源，禁止公网回源）</p>
+      </div>
+      <div class="endpoints">
+        <span class="badge badge-offline">纯离线只读</span>
+        <span class="endpoint-pill">入口：<strong id="origin-text">http://10.113.108.211:8082</strong></span>
+        <a id="pypi-endpoint-link" class="endpoint-link" href="/pypi/simple/">PyPI Simple (/pypi/simple/)</a>
+        <a id="npm-endpoint-link" class="endpoint-link" href="/npm/-/ping">npm Ping (/npm/-/ping)</a>
+      </div>
+    </div>
+  </div>
+
+  <div class="container main-content">
+    <noscript>
+      <div class="alert alert-warning">
+        <strong>浏览器未启用 JavaScript：</strong>交互检索功能需要启用脚本，但您仍可直接参考下方 <code>pip</code> 与 <code>npm</code> 离线配置命令访问 <code>/pypi/simple/</code> 与 <code>/npm/</code>。
+      </div>
+    </noscript>
+
+    <div id="inventory-banner" class="alert alert-warning is-hidden"></div>
+
+    <div class="section" id="stats-section">
+      <div class="section-head">
+        <h2>仓库库存概览</h2>
+        <span class="meta-text" id="generated-at">索引更新时间：加载中...</span>
+      </div>
+      <p class="hint-text">统计口径严格区分：<strong>包项目数（Packages）</strong>、<strong>版本数（Versions）</strong> 与 <strong>制品文件数（Files）</strong>，避免同一包多版本或跨文件重复计数。</p>
+      <div class="stats-row">
+        <div class="stat-card">
+          <h3>双仓汇总</h3>
+          <div class="stat-metrics">
+            <div class="metric"><span class="metric-label">包项目数</span><span class="metric-value" id="stat-total-projects">--</span></div>
+            <div class="metric"><span class="metric-label">版本数</span><span class="metric-value" id="stat-total-versions">--</span></div>
+            <div class="metric"><span class="metric-label">文件数</span><span class="metric-value" id="stat-total-files">--</span></div>
+          </div>
+        </div>
+        <div class="stat-card stat-card-pypi">
+          <h3>Python (PyPI Wheel)</h3>
+          <div class="stat-metrics">
+            <div class="metric"><span class="metric-label">包项目数</span><span class="metric-value" id="stat-pypi-projects">--</span></div>
+            <div class="metric"><span class="metric-label">版本数</span><span class="metric-value" id="stat-pypi-versions">--</span></div>
+            <div class="metric"><span class="metric-label">文件数</span><span class="metric-value" id="stat-pypi-files">--</span></div>
+          </div>
+        </div>
+        <div class="stat-card stat-card-npm">
+          <h3>Node.js (npm)</h3>
+          <div class="stat-metrics">
+            <div class="metric"><span class="metric-label">包项目数</span><span class="metric-value" id="stat-npm-projects">--</span></div>
+            <div class="metric"><span class="metric-label">版本数</span><span class="metric-value" id="stat-npm-versions">--</span></div>
+            <div class="metric"><span class="metric-label">文件数</span><span class="metric-value" id="stat-npm-files">--</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="section" id="catalog-section">
+      <div class="section-head">
+        <h2>软件包与版本检索</h2>
+        <span class="meta-text" id="search-summary">正在加载库存清单...</span>
+      </div>
+      <p class="hint-text">支持检索已导入的根包、传递依赖包与 npm <code>@scope/pkg</code> 命名空间包（可按包名、作用域或版本号过滤）。</p>
+
+      <div class="search-toolbar">
+        <div class="filter-group" id="repo-filters">
+          <button type="button" class="filter-btn is-active" data-repo="all">全部仓库</button>
+          <button type="button" class="filter-btn" data-repo="python">PyPI (Python)</button>
+          <button type="button" class="filter-btn" data-repo="npm">npm (Node.js)</button>
+        </div>
+        <div class="search-input-wrap">
+          <input type="text" id="search-input" class="search-input" placeholder="输入包名、@scope/pkg 或版本号搜索，如 requests、lodash、@scope/name">
+          <button type="button" id="clear-search" class="btn btn-secondary">清空</button>
+        </div>
+      </div>
+
+      <div id="package-list" class="package-list"></div>
+      <div id="load-more-wrap" class="load-more-wrap is-hidden">
+        <button type="button" id="load-more-btn" class="btn btn-secondary">显示更多结果</button>
+      </div>
+
+      <div id="empty-state" class="empty-state is-hidden">
+        <h3>未找到匹配的软件包或版本</h3>
+        <p>当前离线镜像站未收录与筛选条件匹配的软件包。本源严格离线运行，不会尝试从公网回源下载。</p>
+        <p class="feedback-callout"><strong>缺包反馈指引：</strong>如确认缺少所需包或特定版本，请记录包名、期望版本号及目标操作系统 / Python 或 Node 版本，联系镜像站管理员离线提交补充导入。</p>
+      </div>
+    </div>
+
+    <div class="section" id="config-section">
+      <div class="section-head">
+        <h2>客户端离线配置指南（pip / npm）</h2>
+        <span class="meta-text" id="copy-feedback">点击“复制”可复制命令；HTTP 环境下受限将自动选中文本供 Ctrl+C 复制</span>
+      </div>
+
+      <div class="guide-grid">
+        <div class="guide-card">
+          <h3>Python / pip 配置</h3>
+          <p class="hint-text">当前站点使用 HTTP 明文接入，使用 <code>pip</code> 时须附加 <code>--trusted-host</code> 或写入配置文件。</p>
+
+          <div class="snippet-block">
+            <div class="snippet-head">
+              <span>单次临时安装示例</span>
+              <button type="button" class="btn btn-small copy-btn" data-copy-target="cmd-pip-install">复制</button>
+            </div>
+            <pre id="cmd-pip-install">pip install --index-url http://10.113.108.211:8082/pypi/simple/ --trusted-host 10.113.108.211 &lt;包名&gt;</pre>
+          </div>
+
+          <div class="snippet-block">
+            <div class="snippet-head">
+              <span>Linux / 麒麟永久配置（~/.config/pip/pip.conf）</span>
+              <button type="button" class="btn btn-small copy-btn" data-copy-target="cmd-pip-linux">复制</button>
+            </div>
+            <pre id="cmd-pip-linux">[global]
+index-url = http://10.113.108.211:8082/pypi/simple/
+trusted-host = 10.113.108.211</pre>
+          </div>
+
+          <div class="snippet-block">
+            <div class="snippet-head">
+              <span>Windows / Win7 永久配置（%APPDATA%\pip\pip.ini）</span>
+              <button type="button" class="btn btn-small copy-btn" data-copy-target="cmd-pip-win">复制</button>
+            </div>
+            <pre id="cmd-pip-win">[global]
+index-url = http://10.113.108.211:8082/pypi/simple/
+trusted-host = 10.113.108.211</pre>
+          </div>
+        </div>
+
+        <div class="guide-card">
+          <h3>Node.js / npm 配置</h3>
+          <p class="hint-text">纯离线源不支持公网安全审计接口，老版本或严格模式下建议附带 <code>--no-audit</code>（默认 <code>npm install</code> 遇 405 也可正常完成）。</p>
+
+          <div class="snippet-block">
+            <div class="snippet-head">
+              <span>单次临时安装示例</span>
+              <button type="button" class="btn btn-small copy-btn" data-copy-target="cmd-npm-install">复制</button>
+            </div>
+            <pre id="cmd-npm-install">npm install --registry http://10.113.108.211:8082/npm/ --no-audit &lt;包名&gt;</pre>
+          </div>
+
+          <div class="snippet-block">
+            <div class="snippet-head">
+              <span>永久写入用户 registry 配置</span>
+              <button type="button" class="btn btn-small copy-btn" data-copy-target="cmd-npm-config">复制</button>
+            </div>
+            <pre id="cmd-npm-config">npm config set registry http://10.113.108.211:8082/npm/
+npm config set audit false</pre>
+          </div>
+
+          <div class="snippet-block">
+            <div class="snippet-head">
+              <span>项目级 .npmrc 示例</span>
+              <button type="button" class="btn btn-small copy-btn" data-copy-target="cmd-npm-rc">复制</button>
+            </div>
+            <pre id="cmd-npm-rc">registry=http://10.113.108.211:8082/npm/
+audit=false</pre>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="section" id="help-section">
+      <h2>缺包反馈指引与使用边界说明</h2>
+      <div class="guide-grid">
+        <div class="guide-card">
+          <h3>缺包反馈指引</h3>
+          <p>若检索不到所需软件包或特定版本，请勿尝试配置公网回源。请联系镜像站管理员反馈缺失需求，并尽量提供以下信息：</p>
+          <ul class="clean-list">
+            <li>仓库类型（PyPI 或 npm）与完整包名（含 <code>@scope/</code> 命名空间）</li>
+            <li>所需版本号（或约束条件）及关联业务项目名称</li>
+            <li>客户端环境（如 麒麟 V10 ARM64 / Win7 x64、Python 版本或 Node/npm 版本）</li>
+          </ul>
+        </div>
+        <div class="guide-card">
+          <h3>已知限制与安全边界</h3>
+          <ul class="clean-list">
+            <li><strong>纯离线不回源</strong>：仅提供已审核导入的包；缺包时客户端将明确失败退出。</li>
+            <li><strong>Python 仅收 Wheel</strong>：V1 不收录源码包（sdist），请确保本地环境兼容已提供的 Wheel 标签。</li>
+            <li><strong>客户端与锁文件边界</strong>：安装能否成功取决于仓库是否已备齐适配您 OS / 架构 / 运行时的完整依赖；若项目锁文件写死公网下载地址或包安装脚本试图联网，将在内网失败。</li>
+            <li><strong>HTTP 明文边界</strong>：当前 8082 端口为内网 HTTP 访问，页面与索引展示的 SHA256/SRI 摘要用于确认传输与文件一致性，不等同于数字签名认证。</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="footer">
+    <div class="container">
+      <span>MirrorSite V1.0 — 离线只读镜像门户 · 对外入口仅开放 GET/HEAD</span>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
 </body>
 </html>

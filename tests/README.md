@@ -43,3 +43,6 @@ unshare --user --map-current-user --net --keep-caps sh -c '
 结束后关闭进程并清理临时目录。可信运行时和离线 wheelhouse 由调用方预先准备。
 Phase 3 使用 Linux pidfd 在独立进程中验证后台托管和监听归属。systemd 单元匹配及启停顺序
 在开发机使用受控替身测试，麒麟实机测试另行执行。
+Phase 4 补充验证门户 ES5/IE 11 语法与无外链合规、双模式离线打包器、只读 `preflight.sh`、
+断点续装/非破坏 `install.sh` 及 `verify_deployment.sh` 隔离客户端冒烟（`test_portal`、
+`test_release_and_install`）。

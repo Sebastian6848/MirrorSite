@@ -100,8 +100,10 @@ def _make_root(root: Path) -> None:
         raise InstanceError(f"{root}: instance paths must not traverse a symbolic link")
 
     poc_source = PROJECT_ROOT.parent / "Mirror-PoC"
+    installed_app = root / "app"
     if (
-        PROJECT_ROOT.is_relative_to(root) or root.is_relative_to(PROJECT_ROOT)
+        (PROJECT_ROOT.is_relative_to(root) and PROJECT_ROOT != installed_app)
+        or root.is_relative_to(PROJECT_ROOT)
         or root.is_relative_to(poc_source)
     ):
         raise InstanceError(f"{root}: use a runtime directory separate from the source and PoC")
@@ -205,14 +207,53 @@ def _prepare_credentials(root: Path) -> dict[str, bytes]:
     return pending
 
 
-def _populate_instance(root: Path, config: SiteConfig) -> None:
+def _portal_assets(config: SiteConfig) -> dict[str, bytes]:
+    web_root = PROJECT_ROOT / "web"
+    assets: dict[str, bytes] = {}
+    if web_root.exists():
+        _inspect(web_root, directory=True)
+        for item in sorted(web_root.iterdir()):
+            if item.name in ("inventory.json", "site.json") or item.name.startswith("."):
+                continue
+            if _inspect(item) is not None:
+                assets[f"web/{item.name}"] = item.read_bytes()
+    site_meta = {
+        "site_name": config.site_name,
+        "public_url": config.public_url,
+        "pypi_prefix": config.pypi_prefix,
+        "npm_prefix": config.npm_prefix,
+    }
+    assets["web/site.json"] = (json.dumps(site_meta, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    return assets
+
+
+def _replace_managed_file(path: Path, contents: bytes, mode: int) -> None:
+    _check_managed_file(path)
+    with NamedTemporaryFile(dir=path.parent, prefix=f".mirrorctl-init-{path.name}-", delete=False) as temporary:
+        try:
+            temporary.write(contents)
+            temporary.flush()
+            os.fchmod(temporary.fileno(), mode)
+            os.fsync(temporary.fileno())
+            os.replace(temporary.name, path)
+        finally:
+            Path(temporary.name).unlink(missing_ok=True)
+    directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
+def _populate_instance(root: Path, config: SiteConfig, *, refresh_web: bool = False) -> None:
     configuration = json.dumps(asdict(config), default=str, ensure_ascii=False, indent=2) + "\n"
     text_files = {
         INSTANCE_CONFIG: configuration,
         **render_templates(config),
     }
     contents = {path: text.encode("utf-8") for path, text in text_files.items()}
-    contents["web/index.html"] = (PROJECT_ROOT / "web/index.html").read_bytes()
+    portal_assets = _portal_assets(config)
+    contents.update(portal_assets)
 
     for relative in DIRECTORIES:
         _check_managed_directory(root / relative, worker_owned=relative in TEMP_DIRS)
@@ -231,17 +272,20 @@ def _populate_instance(root: Path, config: SiteConfig) -> None:
     for relative, data in pending_credentials.items():
         _write_new(root / relative, data, 0o600)
     for relative, data in contents.items():
+        mode = 0o644 if relative.startswith("web/") else 0o640
         if relative not in existing:
-            _write_new(root / relative, data, 0o644 if relative.startswith("web/") else 0o640)
+            _write_new(root / relative, data, mode)
+        elif refresh_web and relative in portal_assets:
+            _replace_managed_file(root / relative, data, mode)
 
 
-def initialize_instance(config: SiteConfig) -> None:
+def initialize_instance(config: SiteConfig, *, refresh_web: bool = False) -> None:
     """Create missing runtime assets and confirm the existing import credentials."""
     root = Path(config.root)
     _make_root(root)
     directory_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(directory_fd, fcntl.LOCK_EX)
-        _populate_instance(root, config)
+        _populate_instance(root, config, refresh_web=refresh_web)
     finally:
         os.close(directory_fd)

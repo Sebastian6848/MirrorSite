@@ -1,10 +1,16 @@
 # 工程脚本
 
-此目录用于离线构建、预检和安装脚本。阶段 1 的配置加载与模板渲染入口位于
-`mirrorctl.config.load_config` 和 `mirrorctl.templates.render_templates`。
+此目录用于离线构建、预检、安装及测试包制作脚本（完整操作指南见 [docs/](../docs/README.md)）：
 
+- `scripts/build_release.sh` — 外网构建端打包脚本，产出 `dist/mirror-server-v<VERSION>.tar.gz`（含 `.sha256`）与最小测试增量包 `dist/mirror-test-minimal-v<VERSION>.tar.gz`（支持联网拉取与 `--bootstrap-archive`/`--bootstrap-dir` 本地离线缓存复用双模式）。
+- `scripts/build_minimal_test_batch.py` — 零外网确定性生成含 Python 依赖链与 npm `@scope/pkg` 的 V1 最小测试增量包。
+- `scripts/preflight.sh` — 目标机 100% 只读预检脚本（核验安装包、主机名/IP、OS/架构/glibc、Python/Nginx、磁盘与 `8082`/回环端口占用归属）。
+- `scripts/install.sh` — 非破坏性幂等离线安装入口（拒接未知非空目录、支持断点续装与同版本重装、默认不强停 PoC 或强起服务）。
+- `scripts/verify_deployment.sh` — 运行态巡检与隔离空缓存 `pip`/`npm` 冒烟核验脚本。
+- `scripts/convert_poc.py` — PoC 29+92 测试包离线转换为 V1 增量包。
+
+阶段 1 的配置加载与模板渲染入口位于 `mirrorctl.config.load_config` 和 `mirrorctl.templates.render_templates`。
 阶段 2 的运行目录初始化入口为 `python3 -m mirrorctl init --config <配置文件>`。
-命令使用 Linux 或 WSL2 上的 Python 3.11+ 与 OpenSSL，生成文件和本机导入凭据，保留已有文件。
 开发机全栈验证的运行时前置条件见 [测试说明](../tests/README.md)。
 
 ## 离线转换 PoC 验收样本

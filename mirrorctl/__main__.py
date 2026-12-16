@@ -101,6 +101,10 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("version", help="print the MirrorSite version")
     init = commands.add_parser("init", help="populate an isolated runtime directory")
     init.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="path to the JSON settings file")
+    init.add_argument(
+        "--refresh-web", action="store_true",
+        help="refresh managed static portal UI files without touching inventory or packages",
+    )
 
     descriptions = {
         "start": "start the backends and then the gateway",
@@ -134,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
             from .instance import initialize_instance
 
             config = load_config(args.config)
-            initialize_instance(config)
+            initialize_instance(config, refresh_web=args.refresh_web)
             print(f"MirrorSite runtime directory ready: {config.root}")
         else:
             return _operate(args, _instance_config(args))
