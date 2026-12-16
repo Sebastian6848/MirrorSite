@@ -2,9 +2,18 @@ storage: "${root}/npm/storage"
 listen: ${upstream_host}:${npm_port}
 url_prefix: ${npm_prefix}/
 uplinks: {}
+max_body_size: 128mb
 
 web:
   enable: false
+
+middlewares:
+  audit:
+    enabled: false
+
+log:
+  type: stdout
+  level: http
 
 auth:
   htpasswd:

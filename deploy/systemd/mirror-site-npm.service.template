@@ -6,6 +6,8 @@ Type=simple
 WorkingDirectory=${root}
 Environment="VERDACCIO_PUBLIC_URL=${public_url}"
 ExecStart="${root}/runtime/node22/bin/node" "${root}/npm/app/node_modules/verdaccio/bin/verdaccio" --config "${root}/config/verdaccio.yaml"
+StandardOutput=journal
+StandardError=journal
 Restart=on-failure
 
 [Install]

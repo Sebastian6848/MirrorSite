@@ -1,5 +1,5 @@
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -34,8 +34,8 @@ class ConfigTests(unittest.TestCase):
         config = load_config(PROJECT_ROOT / "config/mirror.json")
         self.assertEqual(config.public_url, "http://10.113.108.211:8082")
         self.assertEqual(config.listen_port, 8082)
-        self.assertEqual(config.root, Path("/data/mirror-site"))
-        self.assertEqual(config.nginx_binary, Path("/data/nginx/sbin/nginx"))
+        self.assertEqual(config.root, PurePosixPath("/data/mirror-site"))
+        self.assertEqual(config.nginx_binary, PurePosixPath("/data/nginx/sbin/nginx"))
         self.assertEqual(config.upstream_host, "127.0.0.1")
         self.assertEqual((config.pypi_port, config.pypi_prefix), (18080, "/pypi"))
         self.assertEqual((config.npm_port, config.npm_prefix), (14873, "/npm"))
@@ -97,7 +97,7 @@ class ConfigTests(unittest.TestCase):
             config = load_config(path)
         self.assertEqual(config.listen_port, 9082)
         self.assertEqual(config.public_url, "http://mirror:9082")
-        self.assertEqual(config.root, Path("/srv/mirror site"))
+        self.assertEqual(config.root, PurePosixPath("/srv/mirror site"))
         self.assertEqual(config.npm_port, 14873)
 
 

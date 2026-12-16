@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv6Address
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 from urllib.parse import urlsplit
 
@@ -17,8 +17,8 @@ class SiteConfig:
     site_name: str
     public_url: str
     listen_port: int
-    root: Path
-    nginx_binary: Path
+    root: PurePosixPath
+    nginx_binary: PurePosixPath
     upstream_host: str
     pypi_port: int
     pypi_prefix: str
@@ -71,15 +71,15 @@ def _public_url(value: object) -> tuple[str, int]:
     return f"http://{url.netloc}", port if port is not None else 80
 
 
-def _absolute_path(key: str, value: object) -> Path:
+def _absolute_path(key: str, value: object) -> PurePosixPath:
     # These paths are interpolated into Nginx, YAML and systemd syntax.
     if (
         not isinstance(value, str) or not TEMPLATE_PATH.fullmatch(value)
         or value.endswith(" ") or value.startswith("//")
-        or ".." in Path(value).parts or Path(value) == Path("/")
+        or ".." in PurePosixPath(value).parts or PurePosixPath(value) == PurePosixPath("/")
     ):
         raise ConfigError(f"{key} must be an absolute path using template-safe characters")
-    return Path(value)
+    return PurePosixPath(value)
 
 
 def _port(key: str, value: object) -> int:
@@ -121,7 +121,7 @@ def validate_config(data: object) -> SiteConfig:
         raise ConfigError("listen_port, pypi_port and npm_port must be distinct")
 
     root = _absolute_path("root", values["root"])
-    for reserved in map(Path, ("/data/mirror-poc", "/data/nginx", "/etc/nginx")):
+    for reserved in map(PurePosixPath, ("/data/mirror-poc", "/data/nginx", "/etc/nginx")):
         if root.is_relative_to(reserved) or reserved.is_relative_to(root):
             raise ConfigError(f"root must be independent of {reserved}")
 

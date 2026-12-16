@@ -71,6 +71,7 @@ http {
         }
 
         location / {
+            disable_symlinks on from=$$document_root;
             try_files $$uri $$uri/ =404;
         }
     }
