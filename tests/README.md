@@ -20,8 +20,12 @@ Python 3.11 或 3.12。使用 Python 3.13 及以上版本联调时，另备包�
 
 PoC 查找位置相对于源码目录旁的 `../Mirror-PoC/`。也可直接指定已备好的开发机运行时。
 缺少组件时，全量测试会报告对应环境变量并失败。
+Phase 3 增量校验测试同样需要在测试解释器中提供 `packaging 26.3`，并使用相邻
+PoC 的 `dist/mirror-test-packages-20260929.tar.gz` 和同名 `.sha256` 完成真实转换与导入。
+使用已有私有虚拟环境，或在源码根目录把离线 wheel 加入 `PYTHONPATH`：
 
 ```sh
+export PYTHONPATH="$PWD/../Mirror-PoC/dist/mirror-bootstrap-v1/pypiserver/wheelhouse/packaging-26.3-py3-none-any.whl${PYTHONPATH:+:$PYTHONPATH}"
 python3 -m unittest discover -s tests -t . -v
 ```
 
@@ -37,3 +41,5 @@ unshare --user --map-current-user --net --keep-caps sh -c '
 
 联调会创建独立的实例、空缓存、测试包和本地端口，使用生成的 unit 参数启动真实进程，
 结束后关闭进程并清理临时目录。可信运行时和离线 wheelhouse 由调用方预先准备。
+Phase 3 使用 Linux pidfd 在独立进程中验证后台托管和监听归属。systemd 单元匹配及启停顺序
+在开发机使用受控替身测试，麒麟实机测试另行执行。
