@@ -6,6 +6,8 @@ Requires=mirror-site-pypi.service mirror-site-npm.service
 [Service]
 Type=simple
 WorkingDirectory=${root}/nginx
+TimeoutStartSec=25
+ExecStartPre="${root}/python/venv/bin/python" -I "${root}/app/mirrorctl/readiness.py" ${pypi_port} ${pypi_prefix} ${npm_port}
 ExecStartPre="${nginx_binary}" -p "${root}/nginx/" -c "${root}/config/nginx.conf" -e "${root}/nginx/logs/error.log" -t
 ExecStart="${nginx_binary}" -p "${root}/nginx/" -c "${root}/config/nginx.conf" -e "${root}/nginx/logs/error.log" -g "daemon off;"
 KillSignal=SIGQUIT

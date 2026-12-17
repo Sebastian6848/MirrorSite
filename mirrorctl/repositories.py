@@ -101,6 +101,17 @@ def npm_package_path(name: str) -> str:
     return "/" + quote(name, safe="@").replace("%2F", "%2f")
 
 
+def require_npm_registry_version(name: str, version: str) -> None:
+    """Apply Verdaccio's node-semver limits to a version already parsed as SemVer."""
+    if len(version) > 256:
+        raise RepositoryError(f"{name}@{version}: Verdaccio limits npm versions to 256 characters")
+    core = version.partition("+")[0].partition("-")[0]
+    if any(int(part) > 2**53 - 1 for part in core.split(".")):
+        raise RepositoryError(
+            f"{name}@{version}: Verdaccio requires major, minor and patch to fit JavaScript safe integers"
+        )
+
+
 def npm_attachment(name: str, version: str) -> str:
     # Verdaccio's filename validator permits @ but rejects SemVer's + separator.
     return f"{name.rsplit('/', 1)[-1]}-{version.replace('+', '@')}.tgz"

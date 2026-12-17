@@ -20,11 +20,11 @@ bash /data/mirror-poc/install-media/mirror-bootstrap-v1/scripts/stop_pypiserver.
 # ss -ltnp 'sport = :8082'
 ```
 
-3. 再次执行只读预检，确认三端口全部释放：
+3. 使用原解压发行包和已安装实例的配置再次执行只读预检，确认三端口全部释放：
 
 ```sh
-bash /data/mirror-site/app/scripts/preflight.sh \
-  --root /data/mirror-site --require-ports-free
+bash /data/mirror-install/mirror-server-v1.0.0/scripts/preflight.sh \
+  --config /data/mirror-site/config/mirror.json --require-ports-free
 ```
 
 ## 3.2 注册 systemd 与启用正式版服务
@@ -41,10 +41,8 @@ systemd-analyze verify /data/mirror-site/deploy/systemd/*.service
 2. 安装并启用单元（具备系统权限时）：
 
 ```sh
-cp /data/mirror-site/deploy/systemd/mirror-site-*.service /etc/systemd/system/
-chmod 0644 /etc/systemd/system/mirror-site-*.service
-systemctl daemon-reload
-systemctl enable mirror-site-pypi.service mirror-site-npm.service mirror-site-nginx.service
+bash /data/mirror-install/mirror-server-v1.0.0/scripts/install.sh \
+  --config /data/mirror-site/config/mirror.json --enable-systemd
 ```
 
 3. 启动并做状态与健康检查：

@@ -169,7 +169,6 @@ class Gateway:
 
     def start_services(self, sockets, verdaccio):
         nginx_config = self.root / "config/nginx.conf"
-        self.run(*self.directive("nginx", "ExecStartPre"))
         listen = f"listen {self.port};"
         rendered = nginx_config.read_text()
         if rendered.count(listen) != 1:
@@ -183,6 +182,14 @@ class Gateway:
         npm[:2] = [self.node, "--require", self.work / "observe.cjs", verdaccio]
         npm_env = dict(item.split("=", 1) for item in self.directive("npm", "Environment"))
         self.start("npm", npm, sockets[2], "/-/ping", npm_env)
+        helper = self.root / "app/mirrorctl/readiness.py"
+        helper.parent.mkdir(parents=True)
+        shutil.copyfile(PROJECT / "mirrorctl/readiness.py", helper)
+        interpreter = self.root / "python/venv/bin/python"
+        interpreter.parent.mkdir(parents=True)
+        interpreter.symlink_to(self.python)
+        self.run(*self.directive("nginx", "ExecStartPre", index=0), cwd=self.root / "nginx")
+        self.run(*self.directive("nginx", "ExecStartPre", index=-1), cwd=self.root / "nginx")
         self.start("nginx", self.directive("nginx", "ExecStart"), sockets[0], "/")
 
     def publish_packages(self):
@@ -205,10 +212,14 @@ class Gateway:
             raise AssertionError(f"{args[0]} failed ({result.returncode})\n{result.stdout}\n{result.stderr}")
         return result.stdout
 
-    def directive(self, service, key):
+    def directive(self, service, key, index=None):
         unit = self.root / f"deploy/systemd/mirror-site-{service}.service"
-        value, = [line.split("=", 1)[1] for line in unit.read_text().splitlines()
+        values = [line.split("=", 1)[1] for line in unit.read_text().splitlines()
                   if line.startswith(key + "=")]
+        if index is None:
+            value, = values
+        else:
+            value = values[index]
         return shlex.split(value)
 
     def start(self, name, args, reservation, path, env=None):

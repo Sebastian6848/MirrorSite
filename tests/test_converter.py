@@ -5,6 +5,7 @@ from collections import Counter
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -12,6 +13,7 @@ import tarfile
 from tempfile import TemporaryDirectory
 import unittest
 
+from mirrorctl.batch import open_batch
 from tests.gateway_fixture import make_wheel, npm_publish_body
 
 
@@ -111,6 +113,50 @@ class ConverterTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((other / OUTPUT_NAME).read_bytes(), original)
         self.assertEqual((other / self.sidecar.name).read_bytes(), self.sidecar.read_bytes())
+
+    def test_rerun_recovers_usable_outputs_after_interrupted_publish(self):
+        self.full_poc()
+        crash = """
+import os
+from pathlib import Path
+import runpy
+import sys
+
+link = os.link
+
+def interrupted_link(source, destination):
+    link(source, destination)
+    if Path(destination).name == 'mirror-incremental-poc-20260929.tar.gz':
+        os._exit(75)
+
+os.link = interrupted_link
+runpy.run_path(sys.argv.pop(1), run_name='__main__')
+"""
+        interrupted = subprocess.run(
+            [sys.executable, "-c", crash, PROJECT / "scripts/convert_poc.py", "--source", self.source,
+             "--output-dir", self.output], cwd=self.work, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(75, interrupted.returncode, interrupted.stderr)
+        self.assertEqual(2, self.archive.stat().st_nlink)
+        original = self.archive.read_bytes()
+        result = self.convert()
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(self.archive.read_bytes(), original)
+        self.assertEqual(1, self.archive.stat().st_nlink)
+        self.assertEqual(1, self.sidecar.stat().st_nlink)
+        with open_batch(self.archive) as batch:
+            self.assertEqual(121, len(batch.artifacts))
+
+    def test_refuses_matching_output_with_an_unrelated_hard_link(self):
+        self.full_poc()
+        result = self.convert()
+        self.assertEqual(0, result.returncode, result.stderr)
+        unrelated = self.work / "archive-backup.tar.gz"
+        os.link(self.archive, unrelated)
+        result = self.convert()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertRegex(result.stderr, r"(?i)link")
+        self.assertTrue(self.archive.samefile(unrelated))
 
     def test_requires_matching_external_checksum(self):
         self.build_poc({"README.md": b"PoC\n"})

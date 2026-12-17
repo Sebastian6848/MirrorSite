@@ -13,7 +13,7 @@ OPT_NPM_PORT=""
 OPT_NGINX_BIN=""
 ENABLE_SYSTEMD=0
 START_SERVICES=0
-START_MODE=""
+START_MODE="auto"
 SYSTEMD_DIR="/etc/systemd/system"
 ALLOW_NON_KYLIN=0
 ALLOW_HOST_ARCH=0
@@ -40,9 +40,9 @@ Options:
   --pypi-port <port>       Override pypi_port
   --npm-port <port>        Override npm_port
   --nginx-binary <path>    Override nginx_binary (default: /data/nginx/sbin/nginx)
-  --enable-systemd         Install systemd units to --systemd-dir and enable them
+  --enable-systemd         Register and enable systemd units (requires free ports)
   --start                  Also start services after installation (requires free ports)
-  --mode <mode>            Start mode when --start is set: auto, systemd, or background
+  --mode <mode>            Service manager for --start: auto (default), systemd, or background
   --systemd-dir <dir>      Target systemd unit directory (default: /etc/systemd/system)
   --allow-non-kylin        Allow non-Kylin Linux OS (for development testing)
   --allow-host-arch        Allow non-aarch64 Linux architecture (for development testing)
@@ -74,6 +74,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+case "$START_MODE" in
+  auto|systemd|background) ;;
+  *) echo "install.sh: invalid --mode: $START_MODE (expected auto, systemd, or background)" >&2; exit 1 ;;
+esac
+
 BUNDLE_DIR=$(cd "$BUNDLE_DIR" && pwd)
 [[ -n "$CONFIG_PATH" ]] || CONFIG_PATH="$BUNDLE_DIR/config/mirror.json"
 VERSION=$(tr -d '[:space:]' < "$BUNDLE_DIR/VERSION")
@@ -97,7 +102,9 @@ PREFLIGHT_ARGS=(
 [[ -n "$OPT_NGINX_BIN" ]] && PREFLIGHT_ARGS+=(--nginx-binary "$OPT_NGINX_BIN")
 [[ "$ALLOW_NON_KYLIN" -eq 1 ]] && PREFLIGHT_ARGS+=(--allow-non-kylin)
 [[ "$ALLOW_HOST_ARCH" -eq 1 ]] && PREFLIGHT_ARGS+=(--allow-host-arch)
-[[ "$START_SERVICES" -eq 1 ]] && PREFLIGHT_ARGS+=(--require-ports-free)
+if [[ "$ENABLE_SYSTEMD" -eq 1 || "$START_SERVICES" -eq 1 ]]; then
+  PREFLIGHT_ARGS+=(--require-ports-free)
+fi
 
 bash "$SCRIPT_DIR/preflight.sh" "${PREFLIGHT_ARGS[@]}"
 
@@ -108,13 +115,13 @@ cleanup() {
 trap cleanup EXIT
 
 EFFECTIVE_CFG="$WORK/mirror.json"
-RESOLVED=$(PYTHONPATH="$BUNDLE_DIR" python3 - "$CONFIG_PATH" "$EFFECTIVE_CFG" \
+TARGET_ROOT=$(PYTHONPATH="$BUNDLE_DIR" python3 -B -P - "$CONFIG_PATH" "$EFFECTIVE_CFG" \
   "$OPT_ROOT" "$OPT_SITE_NAME" "$OPT_PUBLIC_URL" \
   "$OPT_LISTEN_PORT" "$OPT_PYPI_PORT" "$OPT_NPM_PORT" "$OPT_NGINX_BIN" <<'PY'
 from dataclasses import asdict
 import json
 import sys
-from mirrorctl.config import load_config, validate_config
+from mirrorctl.config import validate_config
 
 config_path, out_path, root, site_name, public_url, listen_port, pypi_port, npm_port, nginx_bin = sys.argv[1:]
 base = json.loads(open(config_path, encoding="utf-8").read())
@@ -148,64 +155,67 @@ with open(out_path, "w", encoding="utf-8") as handle:
     json.dump(asdict(cfg), handle, default=str, ensure_ascii=False, indent=2)
     handle.write("\n")
 print(cfg.root)
-print(cfg.listen_port)
-print(cfg.pypi_port)
-print(cfg.npm_port)
 PY
 )
-mapfile -t RESOLVED_ARR <<< "$RESOLVED"
-TARGET_ROOT="${RESOLVED_ARR[0]}"
 
-# Verify admission, existing instance settings match, lock target root, and write marker.
-PYTHONPATH="$BUNDLE_DIR" python3 - "$TARGET_ROOT" "$EFFECTIVE_CFG" "$VERSION" <<'PY'
-import json
-import pathlib
+# Use the same instance-directory lock as mirrorctl. Creating the directory is
+# the only target operation that has to happen before opening its descriptor.
+PYTHONPATH="$BUNDLE_DIR" python3 -B -P - "$TARGET_ROOT" <<'PY'
+from pathlib import Path
 import sys
-from mirrorctl.config import load_config
-from mirrorctl.instance import INSTANCE_CONFIG, _make_root, _replace_managed_file
+from mirrorctl.instance import _make_root
 
-root = pathlib.Path(sys.argv[1])
-effective_cfg = load_config(sys.argv[2])
-version = sys.argv[3]
-
-if root.exists():
-    if not root.is_dir() or root.is_symlink():
-        raise SystemExit(f"install.sh: target root must be a real directory: {root}")
-    if any(root.iterdir()):
-        marker = root / ".mirrorsite-install.json"
-        cfg_file = root / INSTANCE_CONFIG
-        recognized = False
-        if marker.is_file() and not marker.is_symlink():
-            json.loads(marker.read_text(encoding="utf-8"))
-            recognized = True
-        elif cfg_file.is_file() and not cfg_file.is_symlink():
-            load_config(cfg_file)
-            recognized = True
-        if not recognized:
-            raise SystemExit(f"install.sh: refusing to take over unknown non-empty directory: {root}")
-
-_make_root(root)
-cfg_file = root / INSTANCE_CONFIG
-if cfg_file.exists():
-    if load_config(cfg_file) != effective_cfg:
-        raise SystemExit(f"install.sh: {cfg_file} differs from requested settings")
-
-marker = root / ".mirrorsite-install.json"
-if marker.is_symlink():
-    raise SystemExit(f"install.sh: {marker} must not be a symbolic link")
-data = {"version": version, "status": "in_progress", "steps": {}}
-if marker.exists():
-    prev = json.loads(marker.read_text(encoding="utf-8"))
-    if isinstance(prev, dict) and isinstance(prev.get("steps"), dict):
-        data["steps"] = prev["steps"]
-_replace_managed_file(marker, (json.dumps(data, indent=2) + "\n").encode("utf-8"), 0o640)
+try:
+    _make_root(Path(sys.argv[1]))
+except (OSError, ValueError) as exc:
+    raise SystemExit(f"install.sh: {exc}") from None
 PY
-
 exec 9< "$TARGET_ROOT"
 flock -n 9 || {
   echo "install.sh: another installer or mirrorctl operation holds the lock on $TARGET_ROOT" >&2
   exit 1
 }
+
+# Recheck admission under the lock before changing the marker or other files.
+PYTHONPATH="$BUNDLE_DIR" python3 -B -P - "$TARGET_ROOT" "$EFFECTIVE_CFG" "$VERSION" <<'PY'
+import json
+import os
+import pathlib
+import sys
+from mirrorctl.config import load_config
+from mirrorctl.instance import INSTANCE_CONFIG, _replace_managed_file
+
+root = pathlib.Path(sys.argv[1])
+effective_cfg = load_config(sys.argv[2])
+version = sys.argv[3]
+
+if not os.path.samestat(root.lstat(), os.fstat(9)):
+    raise SystemExit(f"install.sh: target root changed while acquiring the lock: {root}")
+marker = root / ".mirrorsite-install.json"
+cfg_file = root / INSTANCE_CONFIG
+if marker.is_symlink():
+    raise SystemExit(f"install.sh: {marker} must not be a symbolic link")
+if marker.exists() and not marker.is_file():
+    raise SystemExit(f"install.sh: {marker} must be a regular file")
+if cfg_file.is_symlink() or cfg_file.parent.is_symlink():
+    raise SystemExit(f"install.sh: {cfg_file} must not traverse a symbolic link")
+if cfg_file.is_file():
+    if load_config(cfg_file) != effective_cfg:
+        raise SystemExit(f"install.sh: {cfg_file} differs from requested settings")
+elif cfg_file.exists():
+    raise SystemExit(f"install.sh: {cfg_file} must be a regular file")
+elif not marker.is_file() and any(root.iterdir()):
+    raise SystemExit(f"install.sh: refusing to take over unknown non-empty directory: {root}")
+
+data = {"version": version, "status": "in_progress", "steps": {}}
+if marker.exists():
+    prev = json.loads(marker.read_text(encoding="utf-8"))
+    if not isinstance(prev, dict):
+        raise SystemExit(f"install.sh: invalid install marker: {marker}")
+    if isinstance(prev.get("steps"), dict):
+        data["steps"] = prev["steps"]
+_replace_managed_file(marker, (json.dumps(data, indent=2) + "\n").encode("utf-8"), 0o640)
+PY
 
 update_marker() {
   local step=$1 state=$2 overall=${3:-in_progress}
@@ -265,7 +275,7 @@ cat > "$TARGET_ROOT/bin/.mirrorctl.tmp.$$" <<'EOF'
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 export PYTHONPATH="${ROOT}/app${PYTHONPATH:+:$PYTHONPATH}"
-exec "${ROOT}/python/venv/bin/python" -m mirrorctl "$@"
+exec "${ROOT}/python/venv/bin/python" -P -m mirrorctl "$@"
 EOF
 chmod 0755 "$TARGET_ROOT/bin/.mirrorctl.tmp.$$"
 mv -f "$TARGET_ROOT/bin/.mirrorctl.tmp.$$" "$TARGET_ROOT/bin/mirrorctl"
@@ -366,38 +376,92 @@ fi
 update_marker "verdaccio" "done"
 
 # Step 5: Initialize isolated instance directories, credentials, templates, and portal UI.
-# Release the installer directory lock so mirrorctl init can acquire its own LOCK_EX.
-exec 9<&-
 update_marker "init" "in_progress"
-PYTHONPATH="$TARGET_ROOT/app" "$VENV_DIR/bin/python" -m mirrorctl init \
-  --config "$EFFECTIVE_CFG" --refresh-web
+# Both entry points use the same population code, under the lock already held here.
+PYTHONPATH="$TARGET_ROOT/app" "$VENV_DIR/bin/python" -B -P - "$EFFECTIVE_CFG" <<'PY'
+from pathlib import Path
+import sys
+from mirrorctl.config import load_config
+from mirrorctl.instance import _populate_instance, _replace_managed_file
+from mirrorctl.templates import NGINX_UNIT, legacy_nginx_unit, render_templates
+
+try:
+    config = load_config(sys.argv[1])
+    root = Path(config.root)
+    _populate_instance(root, config, refresh_web=True)
+    gateway = root / NGINX_UNIT
+    current = render_templates(config)[NGINX_UNIT]
+    legacy = legacy_nginx_unit(current)
+    if current != legacy and gateway.read_bytes() == legacy.encode("utf-8"):
+        _replace_managed_file(gateway, current.encode("utf-8"), 0o640)
+except (OSError, ValueError) as exc:
+    raise SystemExit(f"install.sh: {exc}") from None
+print(f"MirrorSite runtime directory ready: {config.root}")
+PY
 update_marker "init" "done" "completed"
+
+# Step 6: Register units only when requested, using the still-locked instance.
+if [[ "$ENABLE_SYSTEMD" -eq 1 ]]; then
+  PYTHONPATH="$TARGET_ROOT/app" "$VENV_DIR/bin/python" -B -P - "$EFFECTIVE_CFG" "$SYSTEMD_DIR" <<'PY'
+from pathlib import Path
+import sys
+from mirrorctl.config import load_config
+from mirrorctl.instance import _inspect, _replace_managed_file, _write_new
+from mirrorctl.templates import NGINX_UNIT, legacy_nginx_unit, render_templates
+
+try:
+    config = load_config(sys.argv[1])
+    root, unit_dir = Path(config.root), Path(sys.argv[2]).absolute()
+    pending = []
+    for relative, text in render_templates(config).items():
+        if not relative.startswith("deploy/systemd/"):
+            continue
+        contents = text.encode("utf-8")
+        source = root / relative
+        if source.read_bytes() != contents:
+            raise ValueError(f"{source} differs from this instance's rendered definition")
+        target = unit_dir / source.name
+        if _inspect(target) is None:
+            pending.append((target, contents, None))
+        else:
+            installed = target.read_bytes()
+            if installed == contents:
+                continue
+            if relative != NGINX_UNIT or installed != legacy_nginx_unit(text).encode("utf-8"):
+                raise ValueError(f"refusing to replace systemd unit with a different definition: {target}")
+            pending.append((target, contents, installed))
+
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    for target, contents, previous in pending:
+        if previous is None:
+            _write_new(target, contents, 0o644)
+        elif target.read_bytes() == previous:
+            _replace_managed_file(target, contents, 0o644)
+        else:
+            raise ValueError(f"systemd unit changed during registration: {target}")
+except (OSError, ValueError) as exc:
+    raise SystemExit(f"install.sh: {exc}") from None
+PY
+  if [[ "$SYSTEMD_DIR" == "/etc/systemd/system" ]]; then
+    systemctl daemon-reload
+    systemctl enable mirror-site-pypi.service mirror-site-npm.service mirror-site-nginx.service
+  fi
+fi
+
+if [[ "$START_SERVICES" -eq 1 ]]; then
+  # mirrorctl start acquires the instance lock itself.
+  exec 9<&-
+  "$TARGET_ROOT/bin/mirrorctl" start --root "$TARGET_ROOT" --mode "$START_MODE"
+  "$TARGET_ROOT/bin/mirrorctl" health --root "$TARGET_ROOT"
+fi
 
 echo "MirrorSite v${VERSION} installed successfully into: $TARGET_ROOT"
 echo "CLI wrapper: $TARGET_ROOT/bin/mirrorctl"
 
-# Step 6: Optional systemd registration / service start (only when explicitly requested).
-if [[ "$ENABLE_SYSTEMD" -eq 1 || "$START_SERVICES" -eq 1 ]]; then
-  if [[ "$ENABLE_SYSTEMD" -eq 1 || "${START_MODE:-systemd}" == "systemd" ]]; then
-    mkdir -p "$SYSTEMD_DIR"
-    for unit in mirror-site-pypi.service mirror-site-npm.service mirror-site-nginx.service; do
-      cp "$TARGET_ROOT/deploy/systemd/$unit" "$SYSTEMD_DIR/$unit"
-      chmod 0644 "$SYSTEMD_DIR/$unit"
-    done
-    if [[ "$SYSTEMD_DIR" == "/etc/systemd/system" ]]; then
-      systemctl daemon-reload
-      systemctl enable mirror-site-pypi.service mirror-site-npm.service mirror-site-nginx.service
-    fi
-  fi
-  if [[ "$START_SERVICES" -eq 1 ]]; then
-    MODE_FLAG=()
-    [[ -n "$START_MODE" ]] && MODE_FLAG=(--mode "$START_MODE")
-    "$TARGET_ROOT/bin/mirrorctl" start --root "$TARGET_ROOT" "${MODE_FLAG[@]}"
-    "$TARGET_ROOT/bin/mirrorctl" health --root "$TARGET_ROOT"
-  fi
-else
+if [[ "$ENABLE_SYSTEMD" -eq 0 && "$START_SERVICES" -eq 0 ]]; then
   echo "Services were NOT started (default safe mode; existing PoC processes untouched)."
   echo "Next steps in maintenance window:"
-  echo "  1. Stop Mirror-PoC if running and verify ports free: bash $TARGET_ROOT/app/scripts/preflight.sh --require-ports-free --root $TARGET_ROOT"
+  printf '  1. Stop Mirror-PoC if running and verify ports free: bash %q --config %q --require-ports-free\n' \
+    "$BUNDLE_DIR/scripts/preflight.sh" "$TARGET_ROOT/config/mirror.json"
   echo "  2. Install systemd units & start MirrorSite (see docs/03-poc-cutover-and-rollback.md)"
 fi

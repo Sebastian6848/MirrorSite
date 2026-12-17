@@ -1,11 +1,18 @@
 import hashlib
+import json
 import os
 from pathlib import Path
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from mirrorctl import PROJECT_ROOT
 from mirrorctl.config import validate_config
 
 
@@ -81,6 +88,86 @@ class ImportOperationsTests(TestCase):
             with self.assertRaisesRegex(ValueError, "different archive"):
                 import_batch(self.config, self.batch)
 
+    def test_completed_directory_import_binds_first_non_dry_archive(self):
+        from mirrorctl.importer import import_batch
+        from mirrorctl.state import read_history
+
+        self.batch.archive_sha256 = None
+        with patch("mirrorctl.importer.verify_wheel"):
+            self.assertEqual("completed", import_batch(self.config, self.batch)[0]["status"])
+        history_path = self.root / "private/imports/sample.json"
+        original = history_path.stat()
+        self.batch.archive_sha256 = "2" * 64
+        with patch("mirrorctl.importer.verify_wheel", side_effect=AssertionError("replay contacted HTTP")):
+            self.assertEqual("already_completed", import_batch(self.config, self.batch, dry_run=True)[0]["status"])
+            self.assertIsNone(read_history(self.root, "sample")["archive_sha256"])
+            self.assertEqual(original.st_ino, history_path.stat().st_ino)
+            self.assertEqual(original.st_mtime_ns, history_path.stat().st_mtime_ns)
+            self.assertEqual("already_completed", import_batch(self.config, self.batch)[0]["status"])
+            record = read_history(self.root, "sample")
+            self.assertEqual("2" * 64, record["archive_sha256"])
+            self.assertEqual(["completed"], [attempt["status"] for attempt in record["attempts"]])
+            self.batch.archive_sha256 = "3" * 64
+            with self.assertRaisesRegex(ValueError, "different archive"):
+                import_batch(self.config, self.batch)
+
+    def test_emitted_retry_runs_from_arbitrary_cwd(self):
+        from tests.gateway_fixture import make_wheel
+
+        root = self.root.with_name("installed-site")
+        config = root / "config/mirror.json"
+        config.parent.mkdir(parents=True)
+        (root / "private").mkdir(mode=0o700)
+        (root / "python/packages").mkdir(parents=True)
+        # Reserve a closed port so the first import predictably reports a retry.
+        pypi = self.enterContext(socket.socket())
+        pypi.bind(("127.0.0.1", 0))
+        config.write_text(json.dumps({"site_name": "Tests", "root": str(root),
+                                      "public_url": "http://localhost:8082",
+                                      "pypi_port": pypi.getsockname()[1]}))
+        directory = root.parent / "increment 'test'"
+        wheels = directory / "python"
+        wheels.mkdir(parents=True)
+        make_wheel(wheels, "retry_test", "answer = 42\n")
+        wheel, = wheels.iterdir()
+        artifact = {"kind": "python", "name": "retry-test", "version": "1.0.0",
+                    "path": wheel.relative_to(directory).as_posix(),
+                    "sha256": hashlib.sha256(wheel.read_bytes()).hexdigest()}
+        manifest = json.dumps({"schema_version": 1, "batch_id": "retry", "type": "python",
+                               "created_at": "2026-12-17T00:00:00Z", "artifacts": [artifact]}).encode()
+        (directory / "manifest.json").write_bytes(manifest)
+        (directory / "SHA256SUMS").write_text(f"{hashlib.sha256(manifest).hexdigest()}  manifest.json\n"
+                                             f"{artifact['sha256']}  {artifact['path']}\n")
+
+        shutil.copytree(PROJECT_ROOT / "mirrorctl", root / "app/mirrorctl",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        wrapper = root / "bin/mirrorctl"
+        wrapper.parent.mkdir()
+        wrapper.write_text("#!/bin/sh\n"
+                           f"export PYTHONPATH={shlex.quote(str(root / 'app'))}${{PYTHONPATH:+:\"$PYTHONPATH\"}}\n"
+                           f"exec {shlex.quote(sys.executable)} -P -m mirrorctl \"$@\"\n")
+        wrapper.chmod(0o755)
+        (root.parent / "mirrorctl.py").write_text("raise AssertionError('imported from the working directory')\n")
+
+        env = dict(os.environ)
+        env["PYTHONPATH"] = os.pathsep.join(str(Path(entry).resolve())
+                                            for entry in env.get("PYTHONPATH", "").split(os.pathsep)
+                                            if entry and Path(entry).resolve() != PROJECT_ROOT)
+        for entry, cwd in (([wrapper], root.parent), ([sys.executable, "-m", "mirrorctl"], PROJECT_ROOT)):
+            with self.subTest(entry=entry):
+                result = subprocess.run([*entry, "import", "--root", root, os.path.relpath(directory, cwd)], cwd=cwd,
+                                        env=env, capture_output=True, text=True, timeout=10)
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertTrue(result.stdout, result.stderr)
+                retry = json.loads(result.stdout)["retry"]
+                retried = subprocess.run(["sh", "-c", retry], cwd=root.parent, env=env,
+                                         capture_output=True, text=True, timeout=10)
+                self.assertEqual(1, retried.returncode, retried.stderr)
+                self.assertTrue(retried.stdout, retried.stderr)
+                self.assertEqual("partial_failed", json.loads(retried.stdout)["status"])
+                if entry == [wrapper]:
+                    self.assertEqual(str(wrapper), shlex.split(retry)[0])
+
     def test_equivalent_pep440_version_cannot_bypass_conflict_check(self):
         from mirrorctl.importer import import_batch
 
@@ -121,6 +208,37 @@ class ImportOperationsTests(TestCase):
         self.assertEqual(1, code)
         self.assertEqual("conflict", report["items"][-1]["status"])
         self.assertIn("project metadata", report["items"][-1]["error"])
+
+    def test_npm_preflight_rejects_version_components_beyond_javascript_safe_integer(self):
+        from mirrorctl.batch import inspect_artifact, npm_filename
+        from mirrorctl.importer import import_batch
+        from mirrorctl.semver import semver_key
+        from mirrorctl.state import read_history
+        from tests.test_batch import make_npm
+
+        (self.root / "npm/storage").mkdir(parents=True)
+        supported = ("9007199254740991.0.0", "1.9007199254740991.0", "1.0.9007199254740991",
+                     "1.0.0-9007199254740992")
+        unsupported = ("9007199254740992.0.0", "1.9007199254740992.0", "1.0.9007199254740992")
+        with (patch("mirrorctl.importer.npm_packument", return_value=({}, None)),
+              patch("mirrorctl.importer.npm_credentials", return_value={}),
+              patch("mirrorctl.services.verify_npm_listener")):
+            for version in (*supported, *unsupported):
+                with self.subTest(version=version):
+                    path = self.source / npm_filename("numeric", version)
+                    make_npm(path, name="numeric", version=version)
+                    self.batch.artifacts = [inspect_artifact("npm", path)]
+                    report, code = import_batch(self.config, self.batch, dry_run=True)
+                    if version in supported:
+                        self.assertEqual((0, "dry_run"), (code, report["status"]))
+                    else:
+                        self.assertEqual((1, "rejected"), (code, report["status"]))
+                        self.assertIn("Verdaccio", report["items"][0]["error"])
+                        self.assertEqual(1, import_batch(self.config, self.batch)[1])
+        self.assertGreater(semver_key(unsupported[0]), semver_key(supported[0]))
+        self.assertGreater(semver_key("1.0.0-9007199254740993"), semver_key(supported[-1]))
+        self.assertEqual([], read_history(self.root))
+        self.assertEqual([], list((self.root / "npm/storage").iterdir()))
 
     def test_abandoned_running_attempt_visible_in_history(self):
         from mirrorctl.state import read_history, write_history

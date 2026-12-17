@@ -1,6 +1,8 @@
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import os
+import shlex
+import shutil
 import signal
 from pathlib import Path
 import socket
@@ -14,7 +16,7 @@ from unittest.mock import patch
 
 from mirrorctl.config import validate_config
 from mirrorctl.instance import initialize_instance
-from mirrorctl import services
+from mirrorctl import PROJECT_ROOT, services
 
 
 def allocate_ports():
@@ -51,7 +53,8 @@ class ServiceTests(unittest.TestCase):
         class Handler(BaseHTTPRequestHandler):
             def respond(self):
                 requests.append((self.command, self.path, self.headers["Host"]))
-                self.send_response(responses.get((self.command, self.path), 404))
+                status = responses.get((self.command, self.path), 404)
+                self.send_response(status() if callable(status) else status)
                 self.end_headers()
 
             do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = respond
@@ -65,6 +68,52 @@ class ServiceTests(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         return requests
+
+    def gateway_readiness_command(self):
+        nginx_unit = self.root / "deploy/systemd/mirror-site-nginx.service"
+        before_start = [line.removeprefix("ExecStartPre=") for line in nginx_unit.read_text().splitlines()
+                        if line.startswith("ExecStartPre=")]
+        self.assertEqual(len(before_start), 2, "Nginx must gate startup before checking its configuration")
+        self.assertEqual(shlex.split(before_start[1])[-1], "-t")
+        helper = self.root / "app/mirrorctl/readiness.py"
+        helper.parent.mkdir(parents=True)
+        shutil.copyfile(PROJECT_ROOT / "mirrorctl/readiness.py", helper)
+        interpreter = self.root / "python/venv/bin/python"
+        interpreter.parent.mkdir(parents=True)
+        interpreter.symlink_to(sys.executable)
+        return shlex.split(before_start[0])
+
+    def test_systemd_gateway_preflight_retries_both_http_endpoints(self):
+        # The requests reach the normal endpoints with overridden ports and PyPI prefix.
+        self.config = validate_config({
+            "site_name": "Test", "root": str(self.root.parent / "instance with spaces"),
+            "public_url": self.config.public_url, "nginx_binary": str(self.config.nginx_binary),
+            "pypi_port": self.config.pypi_port, "npm_port": self.config.npm_port,
+            "pypi_prefix": "/python", "npm_prefix": "/node",
+        })
+        self.root = Path(self.config.root)
+        initialize_instance(self.config)
+        pypi_statuses = iter((503,))
+        npm_statuses = iter((302, 302))
+        pypi = self.serve(self.config.pypi_port, {("GET", "/python/simple/"): lambda: next(pypi_statuses, 200)})
+        npm = self.serve(self.config.npm_port, {("GET", "/-/ping"): lambda: next(npm_statuses, 200)})
+        result = subprocess.run(
+            self.gateway_readiness_command(), cwd=self.root / "nginx", timeout=5,
+            capture_output=True, text=True, env={**os.environ, "HTTP_PROXY": "http://127.0.0.1:1"},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertGreaterEqual(pypi.count(("GET", "/python/simple/", f"127.0.0.1:{self.config.pypi_port}")), 2)
+        self.assertEqual(npm, [("GET", "/-/ping", f"127.0.0.1:{self.config.npm_port}")] * 3)
+
+    def test_systemd_gateway_preflight_fails_with_unready_backend(self):
+        self.serve(self.config.pypi_port, {("GET", "/pypi/simple/"): 200})
+        self.serve(self.config.npm_port, {("GET", "/-/ping"): 503})
+        result = subprocess.run(
+            self.gateway_readiness_command(), cwd=self.root / "nginx",
+            timeout=25, capture_output=True, text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"127.0.0.1:{self.config.npm_port}/-/ping: HTTP 503", result.stderr)
 
     def launch_pypi_fixture(self):
         python = self.root / "python/venv/bin/python"
@@ -143,6 +192,19 @@ class ServiceTests(unittest.TestCase):
             services.stop(self.config, "systemd")
         self.assertEqual(services.status(self.config)["mode"], "background")
         self.assertEqual(events, [])
+
+    def test_systemd_cli_recognizes_the_legacy_nginx_fragment(self):
+        nginx_unit = self.root / "deploy/systemd/mirror-site-nginx.service"
+        legacy = "".join(
+            line for line in nginx_unit.read_text().splitlines(keepends=True)
+            if not line.startswith("TimeoutStartSec=") and "readiness.py" not in line
+        )
+        nginx_unit.write_text(legacy)
+        self.systemd_fixture()
+        self.assertEqual(services.status(self.config, "systemd")["mode"], "systemd")
+        nginx_unit.write_text(legacy.replace("KillMode=mixed", "KillMode=process"))
+        with self.assertRaisesRegex(services.ServiceError, "installed definition"):
+            services.status(self.config, "systemd")
 
     def test_auto_falls_back_when_systemd_cannot_authorize_start(self):
         self.launch_pypi_fixture()

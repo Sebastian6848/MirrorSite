@@ -9,7 +9,7 @@ import shutil
 
 from .repositories import (
     JSON_LIMIT, RepositoryError, npm_attachment, npm_credentials, npm_packument,
-    npm_payload, publish_npm, set_latest, verify_npm, verify_wheel,
+    npm_payload, publish_npm, require_npm_registry_version, set_latest, verify_npm, verify_wheel,
 )
 from .state import (
     StateError, atomic_file, check_atomic_link, managed_directory, operation_lock, read_history,
@@ -56,6 +56,7 @@ def _npm_preflight(config, artifact, cache) -> tuple[str, str]:
     from .semver import latest_version, semver_key
 
     name, version = artifact.name, artifact.version
+    require_npm_registry_version(name, version)
     storage = managed_directory(Path(config.root) / "npm/storage")
     package_dir = storage / name
     if "/" in name and (package_dir.parent.exists() or package_dir.parent.is_symlink()):
@@ -83,6 +84,8 @@ def _npm_preflight(config, artifact, cache) -> tuple[str, str]:
     latest = latest_version(sorted(project.projected | {version}))
     if project.latest is not None and semver_key(project.latest) == semver_key(latest):
         latest = project.latest
+    if latest != version:
+        require_npm_registry_version(name, latest)
     if disposition == "import":
         payload = npm_payload(config, artifact, latest)
         # Allow for indentation, generated registry fields, and Verdaccio's
@@ -202,6 +205,9 @@ def import_batch(config, batch, *, dry_run=False) -> tuple[dict, int]:
             if previous_archive and batch.archive_sha256 and previous_archive != batch.archive_sha256:
                 raise StateError(f"{batch.batch_id}: batch_id already bound to a different archive")
             if record["status"] == "completed":
+                if not dry_run and not previous_archive and batch.archive_sha256:
+                    record["archive_sha256"] = batch.archive_sha256
+                    write_history(root, record)
                 report = {**record["attempts"][-1], "batch_id": batch.batch_id}
                 report["items"] = [{**item, "status": "skipped"} for item in report["items"]]
                 _progress(report, "already_completed")

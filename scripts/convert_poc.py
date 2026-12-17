@@ -25,6 +25,7 @@ from mirrorctl.batch import BatchError, inspect_artifact, npm_filename, open_bat
 
 POC_ROOT = "mirror-test-packages-20260929"
 OUTPUT_NAME = "mirror-incremental-poc-20260929.tar.gz"
+OUTPUT_STAGING_PREFIX = ".convert-poc-"
 POC_CHECKSUMS = "manifests/SHA256SUMS"
 EXPECTED_COUNTS = {"python": 29, "npm": 92}
 ARTIFACT_DIRS = {("python", "wheels"): ".whl", ("npm", "tarballs"): ".tgz"}
@@ -169,19 +170,33 @@ def refuse_input_alias(source, output):
                     raise BatchError(f"Output aliases input: {destination}")
 
 
-def existing_output_matches(path, staged):
+def existing_output(path, staged):
     try:
         existing = path.lstat()
     except FileNotFoundError:
-        return False
+        return None
     if not stat.S_ISREG(existing.st_mode) or existing.st_size != staged.stat().st_size:
         raise BatchError(f"Would overwrite an existing output: {path}")
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
-        if stat.S_ISREG(os.fstat(fd).st_mode):
-            if hashlib.file_digest(stream, "sha256").hexdigest() == sha256_file(staged):
-                return True
+        info = os.fstat(fd)
+        if (os.path.samestat(existing, info)
+                and hashlib.file_digest(stream, "sha256").hexdigest() == sha256_file(staged)):
+            return info
     raise BatchError(f"Would overwrite an existing output: {path}")
+
+
+def interrupted_output_link(path, info):
+    if info.st_nlink == 2 and info.st_uid == os.geteuid():
+        for staging in path.parent.glob(OUTPUT_STAGING_PREFIX + "*"):
+            with suppress(FileNotFoundError):
+                staging_info = staging.lstat()
+                if (stat.S_ISDIR(staging_info.st_mode) and staging_info.st_uid == os.geteuid()
+                        and stat.S_IMODE(staging_info.st_mode) == 0o700):
+                    candidate = staging / path.name
+                    if os.path.samestat(info, candidate.lstat()):
+                        return candidate
+    raise BatchError(f"Cannot use an existing output with unexpected hard links: {path}")
 
 
 def publish_outputs(staged_archive, output):
@@ -190,8 +205,16 @@ def publish_outputs(staged_archive, output):
         fcntl.flock(directory, fcntl.LOCK_EX)
         # Publish the sidecar first so a newly visible archive has its checksum.
         destinations = (checksum_path(output), output)
-        pending = [(staged_archive.parent / path.name, path) for path in destinations]
-        missing = [(staged, path) for staged, path in pending if not existing_output_matches(path, staged)]
+        missing = []
+        recovered = []
+        for path in destinations:
+            staged = staged_archive.parent / path.name
+            info = existing_output(path, staged)
+            if info is None:
+                missing.append((staged, path))
+            elif info.st_nlink != 1:
+                recovered.append(interrupted_output_link(path, info))
+
         published = []
         try:
             for staged, path in missing:
@@ -206,6 +229,24 @@ def publish_outputs(staged_archive, output):
             with suppress(OSError):
                 os.fsync(directory)
             raise
+
+        # Drop each attributable temporary link while the destination lock is held.
+        aliases = [*recovered, *(staged for staged, _ in published)]
+        for alias in aliases:
+            alias.unlink()
+        for staging in {alias.parent for alias in aliases}:
+            staged_directory = os.open(staging, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(staged_directory)
+            finally:
+                os.close(staged_directory)
+            if staging != staged_archive.parent:
+                with suppress(OSError):
+                    staging.rmdir()
+        if any(path.lstat().st_nlink != 1 for path in destinations):
+            raise BatchError("Converted output files must each have a single link")
+        if aliases:
+            os.fsync(directory)
     finally:
         os.close(directory)
 
@@ -222,7 +263,7 @@ def convert(source, output_dir):
         paths = build_batch(batch_dir, source_digest, artifacts)
 
         output_dir.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(prefix=".convert-poc-", dir=output_dir) as staging:
+        with TemporaryDirectory(prefix=OUTPUT_STAGING_PREFIX, dir=output_dir) as staging:
             staged = Path(staging) / OUTPUT_NAME
             write_batch_archive(staged, batch_dir, paths)
             with open_batch(staged):

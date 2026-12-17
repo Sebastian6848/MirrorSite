@@ -46,5 +46,5 @@
 
 - **严禁操作**：不得修改 `/etc/nginx/*`、系统 `site-packages`、`/etc/profile`、SELinux、firewalld 或删除未验收前的 `/data/mirror-poc/`。
 - **管理员（或共享主机 root）职责**：可执行 `preflight.sh`、`install.sh`、在维护窗口停用 PoC、将 `deploy/systemd/*.service` 注册至 `/etc/systemd/system/` 并启停服务、执行 `mirrorctl import` 等运维操作。
-- **权限受限场景**：若操作账号无权向 `/etc/systemd/system/` 写文件或操作 `systemctl`，`mirrorctl start` 将自动以 `background` 脱离会话模式运行并给出明确提示；生产开机自启与异常重启恢复仍需系统运维协助安装 unit 文件。
+- **权限受限场景**：内核支持 pidfd、且实例端口空闲时，`mirrorctl start` 可使用 `background` 脱离会话模式。生产开机自启、异常重启恢复及缺少 pidfd 的麒麟内核需要由系统运维配置 systemd 单元。
 - **Nginx worker 权限**：`nginx.conf` 未硬编码 `user` 指令；以 `root` 启动 Nginx master 时，worker 将降权为编译默认账号（如 `nobody`）。`mirrorctl init` 会保证 `/data/mirror-site/web/` 可读（`0755`/`0644`）、`nginx/logs` 与 `nginx/temp` 可遍历，同时严格封锁 `private/`（`0700`）与 `npm/htpasswd`（`0600`）。

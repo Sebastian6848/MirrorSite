@@ -31,12 +31,12 @@
    - 处置：运行 `/data/mirror-site/bin/mirrorctl rebuild-index --root /data/mirror-site`。此故障不影响客户端通过 `pip`/`npm` 正常下载包。
 2. **`mirrorctl status` 显示 `unmanaged` 或 `start` 报端口被占用**
    - 原因：旧 PoC 或其他未知进程仍在占用 `8082`/`18080`/`14873`。
-   - 处置：运行 `bash /data/mirror-site/app/scripts/preflight.sh --root /data/mirror-site --require-ports-free` 定位占用 PID 与命令行；确认属旧 PoC 后按第 3 章安全停用。
+   - 处置：从原离线发行包的解压目录运行 `bash scripts/preflight.sh --config /data/mirror-site/config/mirror.json --require-ports-free` 定位占用 PID 与命令行。确认属于旧 PoC 后，按[切换手册](03-poc-cutover-and-rollback.md)执行。
 3. **`npm` 导入报 `unregistered npm attachment`**
    - 原因：上次导入时 Verdaccio 在提交附件后、登记版本前异常退出，导致存储目录残留未登记 `.tgz` 附件。
-   - 处置：按 [Phase 3 交接文档](../Spec/2026-12-17-incremental-import-ops/handoff.md) 处置——停止当前实例，核对存储 `package.json` 中确无该版本且该孤立 `.tgz` 的 SHA256 与原批次一致后，将其移入 `private/` 下 `0700` 隔离目录留存，再启动服务并重跑原批次 `import`。
+   - 处置：停止当前实例，核对存储 `package.json` 中确无该版本，并比较孤立 `.tgz` 与原批次的 SHA256。两项都确认后，将该附件移入本实例 `private/` 下权限为 `0700` 的隔离目录留存，再启动服务并重跑原批次。登记存在或摘要不一致时保留现场文件并排查原因。
 4. **Nginx worker 无法读取门户静态文件（返回 403/404）**
    - 原因：父目录缺少 `o+x` 遍历权限或 `web/` 内文件非 `0644` / 含有符号链接。
    - 处置：确认非符号链接后执行 `chmod 0755 /data/mirror-site/web`、`chmod 0644 /data/mirror-site/web/*`，或重跑 `install.sh` 刷新受控静态资源。
 5. **`systemd` 重启/自启测试**
-   - 说明：如果当前以无 systemd 权限账号运行 `mirrorctl start`（后台回退模式），SSH 退出后进程仍可保活，但主机重启后不会自启。需联系系统运维执行第 3.2 节完成 unit 注册与 `enable`。
+   - 说明：后台托管依赖 Linux pidfd 支持。需要服务器开机自启或内核未提供 pidfd 时，由系统运维按[切换手册](03-poc-cutover-and-rollback.md)注册并启用 systemd 单元。

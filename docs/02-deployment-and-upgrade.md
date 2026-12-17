@@ -49,7 +49,7 @@ bash scripts/preflight.sh \
 **预检输出解读**：
 - 请核对输出中的 `Host identity: hostname=..., local_ips=[...], configured public_url=...`，确认当前 SSH/上传操作主机与目标 `10.113.108.211` 一致。
 - 若旧 PoC 仍在运行，`preflight.sh` 会输出 `[WARN] Port 8082/18080/14873 is occupied by Mirror-PoC ...` 并正常退出（`0`），代表可**先行离线落盘安装**，待维护窗口再停 PoC 切换；若发现未知进程占用，将输出 `[FAIL]` 并退出 `1`。
-- 维护窗口停用 PoC 后，可追加 `--require-ports-free` 确认三端口均完全空闲。
+- 保留已校验的解压目录。维护窗口停用 PoC 后，从该目录运行 `bash scripts/preflight.sh --config /data/mirror-site/config/mirror.json --require-ports-free`，按已落盘的实际配置检查三个端口。
 
 ## 2.3 首次安装、断点续装与同版本非破坏重装
 
@@ -66,8 +66,8 @@ bash scripts/install.sh \
 常用可选参数：
 - `--site-name "<名称>"`：自定义门户展示站点名称
 - `--listen-port <端口>` / `--pypi-port <端口>` / `--npm-port <端口>`：覆盖监听端口
-- `--enable-systemd`：安装完毕后将 `deploy/systemd/*.service` 复制至 `/etc/systemd/system/` 并执行 `daemon-reload` 与 `enable`
-- `--start`：要求三端口空闲并在安装后拉起服务及执行 `health` 检查
+- `--enable-systemd` 要求三端口空闲，安装后注册并启用 unit，遇到现有定义冲突时退出。
+- `--start` 要求三端口空闲，安装后按 `--mode auto|systemd|background` 启动并执行 `health` 检查。默认 `auto` 优先使用匹配的现有 systemd unit，必要时回退后台模式。需要同时注册 unit 时请显式传入 `--enable-systemd`。
 
 ### 安全护栏与重跑机制
 

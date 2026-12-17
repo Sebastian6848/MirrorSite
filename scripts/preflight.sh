@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export PYTHONDONTWRITEBYTECODE=1
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 BUNDLE_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
@@ -108,12 +109,12 @@ else
   fail "Python 3.11+ with venv module is required (found $PY_VER)"
 fi
 
-RESOLVED_LINES=$(PYTHONPATH="$BUNDLE_DIR" python3 - "$CONFIG_PATH" \
+RESOLVED_LINES=$(PYTHONPATH="$BUNDLE_DIR" python3 -P - "$CONFIG_PATH" \
   "$OPT_ROOT" "$OPT_SITE_NAME" "$OPT_PUBLIC_URL" \
   "$OPT_LISTEN_PORT" "$OPT_PYPI_PORT" "$OPT_NPM_PORT" "$OPT_NGINX_BIN" <<'PY'
 import json
 import sys
-from mirrorctl.config import ConfigError, load_config, validate_config
+from mirrorctl.config import ConfigError, validate_config
 
 config_path, root, site_name, public_url, listen_port, pypi_port, npm_port, nginx_bin = sys.argv[1:]
 try:
@@ -270,7 +271,7 @@ else
   fail "Insufficient disk space on $DISK_MOUNT: ${DISK_AVAIL} KiB free (< ${MIN_DISK_KIB} KiB)"
 fi
 
-TARGET_STATUS=$(PYTHONPATH="$BUNDLE_DIR" python3 - "$TARGET_ROOT" "$BUNDLE_DIR" <<'PY'
+TARGET_STATUS=$(PYTHONPATH="$BUNDLE_DIR" python3 -P - "$TARGET_ROOT" "$BUNDLE_DIR" <<'PY'
 import json, pathlib, sys
 from mirrorctl.config import load_config
 

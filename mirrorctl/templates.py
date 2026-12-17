@@ -7,13 +7,23 @@ from . import PROJECT_ROOT
 from .config import SiteConfig
 
 
+NGINX_UNIT = "deploy/systemd/mirror-site-nginx.service"
 TEMPLATE_TARGETS = (
     "config/nginx.conf",
     "config/verdaccio.yaml",
     "deploy/systemd/mirror-site-pypi.service",
     "deploy/systemd/mirror-site-npm.service",
-    "deploy/systemd/mirror-site-nginx.service",
+    NGINX_UNIT,
 )
+
+
+def legacy_nginx_unit(current: str) -> str:
+    """Derive the stock fragment that preceded the gateway readiness gate."""
+    return "".join(
+        line for line in current.splitlines(keepends=True)
+        if line != "TimeoutStartSec=25\n"
+        and not (line.startswith("ExecStartPre=") and '/app/mirrorctl/readiness.py"' in line)
+    )
 
 
 def render_templates(config: SiteConfig) -> dict[str, str]:

@@ -3,7 +3,6 @@
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from errno import EINVAL, ENOSYS
-from http.client import HTTPConnection, HTTPException
 import json
 import os
 from pathlib import Path
@@ -18,7 +17,8 @@ import time
 from urllib.parse import urlsplit
 
 from .config import SiteConfig
-from .templates import render_templates
+from .readiness import LOOPBACK, START_TIMEOUT, Probe, backend_probes, probe as _probe
+from .templates import NGINX_UNIT, legacy_nginx_unit, render_templates
 
 
 class ServiceError(ValueError):
@@ -29,21 +29,9 @@ BACKGROUND_WARNING = (
     "Background services are detached. Ask the administrator to configure systemd "
     "for startup at boot and restart after failure."
 )
-START_TIMEOUT = 20
 STOP_TIMEOUT = 10
-LOOPBACK = "127.0.0.1"
 UNIT_PROPERTIES = "Id,LoadState,ActiveState,MainPID,FragmentPath,DropInPaths,NeedDaemonReload,UnitFileState"
 SERVICE_ORDER = ("pypi", "npm", "nginx")
-
-
-@dataclass(frozen=True)
-class Probe:
-    host: str
-    port: int
-    path: str
-    authority: str | None = None
-    method: str = "GET"
-    expected: int = 200
 
 
 @dataclass(frozen=True)
@@ -68,30 +56,14 @@ class Service:
 def _probes(config: SiteConfig) -> dict[str, Probe]:
     authority = urlsplit(config.public_url).netloc
     host = "::1" if authority.startswith("[") else LOOPBACK
-    pypi, npm = f"{config.pypi_prefix}/simple/", f"{config.npm_prefix}/-/ping"
+    pypi, npm = backend_probes(config.pypi_port, config.pypi_prefix, config.npm_port)
     return {
-        "pypi": Probe(LOOPBACK, config.pypi_port, pypi),
-        "npm": Probe(LOOPBACK, config.npm_port, "/-/ping"),
+        "pypi": pypi,
+        "npm": npm,
         "gateway": Probe(host, config.listen_port, "/", authority),
-        "gateway_pypi": Probe(host, config.listen_port, pypi, authority),
-        "gateway_npm": Probe(host, config.listen_port, npm, authority),
+        "gateway_pypi": Probe(host, config.listen_port, pypi.path, authority),
+        "gateway_npm": Probe(host, config.listen_port, f"{config.npm_prefix}{npm.path}", authority),
     }
-
-
-def _probe(target: Probe) -> dict:
-    # Bypass name resolution of the configured origin, proxy settings and redirects.
-    conn = HTTPConnection(target.host, target.port, timeout=1)
-    headers = {"Host": target.authority} if target.authority else {}
-    result = {"ok": False, "status": None, "expected": target.expected, "path": target.path}
-    try:
-        conn.request(target.method, target.path, headers=headers)
-        response = conn.getresponse()
-        result.update(ok=response.status == target.expected, status=response.status)
-    except (OSError, HTTPException) as error:
-        result["error"] = str(error)
-    finally:
-        conn.close()
-    return result
 
 
 def health(config: SiteConfig) -> dict:
@@ -132,6 +104,8 @@ def _services(config: SiteConfig, templates: dict[str, str]) -> tuple[Service, .
         else:
             probes = (targets[name],)
             listeners = {"0100007F"}
+        # The last ExecStartPre runs the Nginx config check. Background startup
+        # already waits for both backends before it gets to that command.
         services.append(Service(
             name, Path(fields["WorkingDirectory"]), tuple(args), env, probes, frozenset(listeners),
             tuple(shlex.split(fields.get("ExecStartPre", ""))),
@@ -551,12 +525,17 @@ def _systemd_states(services: tuple[Service, ...], templates: dict[str, str]) ->
         output = _systemctl("show", f"--property={UNIT_PROPERTIES}", svc.unit)
         fields = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
         fragment = fields.get("FragmentPath")
+        target = f"deploy/systemd/{svc.unit}"
+        accepted = {templates[target]}
+        if target == NGINX_UNIT:
+            # A safe app upgrade can leave the installed stock fragment in place.
+            accepted.add(legacy_nginx_unit(templates[target]))
         try:
             matches = (
                 fields.get("Id") == svc.unit and fields.get("LoadState") == "loaded"
                 and fragment and not fields.get("DropInPaths")
                 and fields.get("NeedDaemonReload") == "no"
-                and Path(fragment).read_text(encoding="utf-8") == templates[f"deploy/systemd/{svc.unit}"]
+                and Path(fragment).read_text(encoding="utf-8") in accepted
             )
         except (OSError, UnicodeError):
             matches = False

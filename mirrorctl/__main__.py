@@ -45,6 +45,17 @@ def _output(value) -> None:
     print(json.dumps(value, ensure_ascii=True, indent=2))
 
 
+def _import_retry(root: Path, source: Path) -> str:
+    arguments = ["import", "--root", str(root), "--", str(source.absolute())]
+    wrapper = root / "bin/mirrorctl"
+    if PROJECT_ROOT == root / "app" and wrapper.is_file():
+        return shlex.join([str(wrapper), *arguments])
+    # Preserve an offline wheelhouse already available through PYTHONPATH.
+    pythonpath = f'PYTHONPATH={shlex.quote(str(PROJECT_ROOT))}${{PYTHONPATH:+:"$PYTHONPATH"}}'
+    invocation = shlex.join([sys.executable, "-P", "-m", "mirrorctl", *arguments])
+    return f"{pythonpath} {invocation}"
+
+
 def _operate(args, config) -> int:
     from .state import operation_lock, read_history
 
@@ -57,10 +68,7 @@ def _operate(args, config) -> int:
         with open_batch(args.source) as batch:
             report, exit_code = import_batch(config, batch, dry_run=args.dry_run)
         if report["status"] == "partial_failed":
-            report["retry"] = shlex.join([
-                sys.executable, "-m", "mirrorctl", "import", "--root", str(root),
-                "--", str(args.source.absolute()),
-            ])
+            report["retry"] = _import_retry(root, args.source)
         _output(report)
         return exit_code
     if command == "history":
